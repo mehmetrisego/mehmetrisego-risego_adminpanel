@@ -1765,3 +1765,16 @@ select.filter-input {
     .payment-pagination { flex-direction: column; align-items: stretch; }
     .payment-pagination > div:last-child { justify-content: space-between; }
 }
+
+/* Ziraat dekontu (işlem detayı) */
+[hidden] { display: none !important; }
+.payment-receipt { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); display: grid; gap: 10px; }
+.receipt-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; color: var(--text); }
+.receipt-actions { display: flex; gap: 14px; font-size: 13px; }
+.receipt-actions a { color: var(--accent); text-decoration: none; font-weight: 500; }
+.receipt-actions a:hover, .receipt-actions a:focus-visible { text-decoration: underline; }
+.receipt-frame { width: 100%; height: min(70vh, 640px); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); }
+.receipt-status { margin: 0; font-size: 13px; color: var(--text-secondary); }
+.receipt-error { color: var(--error); }
+.receipt-retry { justify-self: start; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 6px 12px; cursor: pointer; font-size: 13px; }
+.receipt-retry:hover { background: var(--surface-hover); border-color: var(--border-hover); }

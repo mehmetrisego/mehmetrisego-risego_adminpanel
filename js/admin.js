@@ -49,6 +49,14 @@ async function loadUptBalance() {
         const res  = await fetch(`${API_BASE}/admin/upt-balance`, { headers: getAdminHeaders() });
         if (handleAdminApiResponse(res)) return;
         const data = await res.json();
+        if (data.disabled) {
+            // Ziraat'te bakiye sorgusu yok: göstergeyi gizle, sorgulamayı durdur.
+            const badge = document.getElementById('uptBalanceStatus');
+            if (badge) badge.hidden = true;
+            if (_uptBalanceInterval) { clearInterval(_uptBalanceInterval); _uptBalanceInterval = null; }
+            void loadKillswitchStatus();
+            return;
+        }
         if (data.success && data.tryBalanceRaw != null) {
             _lastUptBalanceRaw = data.tryBalanceRaw;
             void loadKillswitchStatus();
@@ -1011,8 +1019,10 @@ function renderPaymentPage() {
             </td>
             <td class="payment-iban">${escapeHtml(formatIban(log.beneficiary_iban || '-'))}</td>
             <td class="payment-reference">
-                <div title="Banka referansı (UPTREF)">${escapeHtml(log.tu_ref_number || '-')}</div>
-                ${ourRef ? `<div class="payment-ref-ours" title="Çekim referansımız (Uption'daki CORRESPONDENT_REF)">${escapeHtml(ourRef)}</div>` : ''}
+                ${log.bank_provider === 'ziraat'
+                    ? `<div title="Ziraat dekont numarası">${escapeHtml(log.bank_dekont_no || '-')}</div>`
+                    : `<div title="Banka referansı (UPTREF)">${escapeHtml(log.tu_ref_number || '-')}</div>`}
+                ${ourRef ? `<div class="payment-ref-ours" title="Çekim referansımız (bankadaki müşteri referansı)">${escapeHtml(ourRef)}</div>` : ''}
             </td>
             <td class="payment-money payment-money-net">${amountFormatted}</td>
             <td class="payment-money payment-money-gross">${grossFormatted}</td>
@@ -1101,7 +1111,11 @@ function showPaymentDetail(logId) {
     if (log.yandex_refund_at) {
         detail += `\n\n🔄 Tutar sürücünün Yandex bakiyesine iade edildi.`;
     }
+    const isZiraat = log.bank_provider === 'ziraat';
     const refs = [
+        isZiraat ? `Banka: Ziraat${ZIRAAT_TRANSFER_TYPES[log.bank_transfer_type] ? ` (${ZIRAAT_TRANSFER_TYPES[log.bank_transfer_type]})` : ''}` : '',
+        isZiraat && log.bank_dekont_no ? `Dekont no: ${log.bank_dekont_no}` : '',
+        isZiraat && log.bank_muhasebe_ref ? `Muhasebe referansı: ${log.bank_muhasebe_ref}` : '',
         log.tu_ref_number ? `Banka referansı (UPTREF): ${log.tu_ref_number}` : '',
         log.transaction_id ? `Çekim referansı: ${log.transaction_id}` : '',
         log.upt_correspondent_ref && log.upt_correspondent_ref !== log.transaction_id ? `Bankadaki referans: ${log.upt_correspondent_ref}` : ''
@@ -1118,13 +1132,78 @@ function showPaymentDetail(logId) {
         detail += `\n\nTeknik not: ${log.error_message}`;
     }
     textEl.textContent = detail;
+    renderReceiptSection(log);
     modal.style.display = 'flex';
 }
 
+// ── Ziraat dekontu ───────────────────────────────────────────
+const ZIRAAT_TRANSFER_TYPES = { F: 'FAST', E: 'EFT', H: 'Havale' };
+let receiptState = { id: null, url: null };
+
+function hasReceipt(log) {
+    return log.bank_provider === 'ziraat'
+        && (log.status === 'success' || (log.status === 'admin_resolved' && log.admin_decision === 'send'));
+}
+
+function releaseReceipt() {
+    if (receiptState.url) URL.revokeObjectURL(receiptState.url);
+    receiptState = { id: null, url: null };
+}
+
+function renderReceiptSection(log) {
+    const box = document.getElementById('paymentReceipt');
+    if (!box) return;
+    releaseReceipt();
+    if (!hasReceipt(log)) { box.hidden = true; box.innerHTML = ''; return; }
+    box.hidden = false;
+    box.innerHTML = '<p class="receipt-status">Dekont bankadan alınıyor…</p>';
+    void loadReceipt(log);
+}
+
+async function loadReceipt(log) {
+    const box = document.getElementById('paymentReceipt');
+    receiptState.id = log.id;
+    try {
+        const res = await fetch(`${API_BASE}/admin/payment-logs/${log.id}/receipt`, { headers: getAdminHeaders() });
+        if (handleAdminApiResponse(res)) return;
+        if (receiptState.id !== log.id) return;
+        if (!res.ok) {
+            let message = 'Dekont alınamadı.';
+            try { message = (await res.json()).message || message; } catch (e) { /* PDF dışı cevap */ }
+            throw new Error(message);
+        }
+        const blob = await res.blob();
+        if (receiptState.id !== log.id) return;
+        const url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
+        receiptState.url = url;
+        const fileName = `${String(log.bank_dekont_no || `islem-${log.id}`).replace(/[^A-Za-z0-9_-]/g, '')}.pdf`;
+        box.innerHTML = `
+            <div class="receipt-head">
+                <strong>Dekont</strong>
+                <span class="receipt-actions">
+                    <a href="${url}" target="_blank" rel="noopener">Yeni sekmede aç</a>
+                    <a href="${url}" download="${escapeHtml(fileName)}">İndir</a>
+                </span>
+            </div>
+            <iframe class="receipt-frame" src="${url}" title="Ziraat dekontu"></iframe>`;
+    } catch (err) {
+        if (receiptState.id !== log.id) return;
+        box.innerHTML = `<p class="receipt-status receipt-error">${escapeHtml(err.message)}</p>
+            <button type="button" class="receipt-retry" onclick="retryReceipt(${log.id})">Tekrar dene</button>`;
+    }
+}
+
+function retryReceipt(logId) {
+    const log = allPaymentLogs.find(l => l.id === logId);
+    if (log) renderReceiptSection(log);
+}
 
 function closeErrorModal() {
     const modal = document.getElementById('errorDetailModal');
     if (modal) modal.style.display = 'none';
+    releaseReceipt();
+    const box = document.getElementById('paymentReceipt');
+    if (box) { box.hidden = true; box.innerHTML = ''; }
 }
 
 // ============================================
@@ -1163,9 +1242,12 @@ function closeDecisionModal() {
 function renderDecision() {
     const { record: r, bank, options, yandexDeducted } = decisionState.data;
     const money = formatPaymentMoney;
-    const bankText = bank.found
-        ? `${getBankStatusLabel(bank.statusCode) || bank.statusCode} (${bank.statusCode}) · UPTREF ${bank.uptref}`
-        : 'Bankada transfer yok';
+    const bankText = !bank.found
+        ? 'Bankada transfer yok'
+        : bank.provider === 'ziraat'
+            ? `Ziraat: ${bank.message || bank.statusCode}${bank.dekontNo ? ` · Dekont ${bank.dekontNo}` : ''}`
+            : `${getBankStatusLabel(bank.statusCode) || bank.statusCode} (${bank.statusCode}) · UPTREF ${bank.uptref}`;
+    const sendBank = (options.send.provider || decisionState.data.provider) === 'ziraat' ? 'Ziraat' : 'Uption';
     const row = (label, value) => `<div class="decision-row"><span>${label}</span><strong>${escapeHtml(String(value ?? '-'))}</strong></div>`;
     const option = (key, title, desc, o) => `
         <label class="decision-option${o.allowed ? '' : ' disabled'}">
@@ -1190,8 +1272,10 @@ function renderDecision() {
         </div>
         ${warning}${lastFail}
         <div class="decision-options">
-            ${option('send', `1. ${money(options.send.amount)} Uption kullanarak gönder`,
-                options.send.mode === 'confirm' ? 'Bankada bekleyen aynı transfer onaylanır; yeni transfer oluşturulmaz.' : 'Yeni banka transferi oluşturulur; önce havuz bakiyesi kontrol edilir.', options.send)}
+            ${option('send', `1. ${money(options.send.amount)} ${sendBank} kullanarak gönder`,
+                options.send.mode === 'confirm' ? 'Bankada bekleyen aynı transfer onaylanır; yeni transfer oluşturulmaz.'
+                    : sendBank === 'Ziraat' ? 'Yeni Ziraat transferi oluşturulur; aynı karar tekrar uygulansa bile ikinci transfer gönderilmez.'
+                    : 'Yeni banka transferi oluşturulur; önce havuz bakiyesi kontrol edilir.', options.send)}
             ${option('none', '2. Hiçbir şey yapma', 'Kayıt "Admin tarafından sonuçlandırıldı" olur. Not zorunlu (ör. elden ödendi).', options.none)}
         </div>
         <label class="decision-note">Not
@@ -1221,7 +1305,7 @@ async function submitDecision() {
     const amount = option === 'none' ? null : options[option].amount;
     const money = formatPaymentMoney;
     const question = option === 'send'
-        ? `${money(amount)} ${r.beneficiary_name} adlı sürücüye Uption ile gönderilecek (IBAN ${formatIban(r.beneficiary_iban || '-')}).`
+        ? `${money(amount)} ${r.beneficiary_name} adlı sürücüye ${(options.send.provider || decisionState.data.provider) === 'ziraat' ? 'Ziraat' : 'Uption'} ile gönderilecek (IBAN ${formatIban(r.beneficiary_iban || '-')}).`
         : `İşlem #${r.id} için hiçbir şey yapılmayacak ve kayıt sonuçlandırılacak.`;
     if (!window.confirm(`${question}\n\nOnaylıyor musun?`)) return;
 
